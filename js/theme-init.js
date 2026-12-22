@@ -2,7 +2,6 @@
    wrong value on load. Kept deliberately tiny and dependency-free. */
 (function () {
   var r = document.documentElement;
-  r.classList.add('js');
 
   var theme = null, lang = null;
   try {

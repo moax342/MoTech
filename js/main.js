@@ -75,7 +75,7 @@
       else setMarkup(el, val);
     });
     $$('[data-' + lang + '-aria]').forEach(function (el) {
-      el.setAttribute('aria-label', el.getAttribute('data-' + lang + '-aria'));
+      el.setAttribute(el.tagName === 'IMG' ? 'alt' : 'aria-label', el.getAttribute('data-' + lang + '-aria'));
     });
     $$('[data-' + lang + '-ph]').forEach(function (el) {
       el.setAttribute('placeholder', el.getAttribute('data-' + lang + '-ph'));
@@ -88,6 +88,9 @@
     var next = root.getAttribute('lang') === 'ar' ? 'en' : 'ar';
     store.set('lang', next);
     applyLang(next);
+    if (search) filterProjects();
+    if (form) clearFeedback();
+    paintScroll();
   }
 
   /* theme-init.js already set lang="ar" pre-paint; fill in the content now. */
@@ -99,7 +102,7 @@
   function applyTheme(t) {
     root.setAttribute('data-theme', t);
     var meta = $('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', t === 'light' ? '#F7F8FC' : '#05070F');
+    if (meta) meta.setAttribute('content', t === 'light' ? '#FAF9F5' : '#101214');
     $$('.theme-btn').forEach(function (b) {
       b.setAttribute('aria-pressed', String(t === 'light'));
     });
@@ -145,6 +148,11 @@
     });
   }
   if (drawer) {
+    function closeOutside(e) {
+      if (!drawer.contains(e.target) && !burger.contains(e.target)) setDrawer(false);
+    }
+    document.addEventListener('focusin', closeOutside);
+    document.addEventListener('pointerdown', closeOutside);
     drawer.addEventListener('click', function (e) {
       if (e.target.closest('a,button')) setDrawer(false);
     });
@@ -164,19 +172,22 @@
   var sections = navLinks
     .map(function (a) { return $(a.getAttribute('href')); })
     .filter(Boolean);
-  var activeId = null;
   var ticking = false;
-
   function paintScroll() {
     ticking = false;
-    var y = scrollY;
-
-    if (nav) nav.classList.toggle('stuck', y > 8);
-    if (toTop) toTop.classList.toggle('show', y > innerHeight * 0.9);
-
-    var target = y < 140 ? null : activeId;
-    navLinks.forEach(function (a) {
-      a.classList.toggle('active', target !== null && a.getAttribute('href') === target);
+    if (!nav) return;
+    nav.classList.toggle('stuck', scrollY > 8);
+    if (toTop) toTop.classList.toggle('show', scrollY > innerHeight * 0.9);
+    var active = sections[0];
+    sections.forEach(function (section) {
+      if (section.getBoundingClientRect().top <= innerHeight * 0.32) active = section;
+    });
+    if (scrollY + innerHeight >= root.scrollHeight - 1) active = sections[sections.length - 1];
+    navLinks.concat($$('#drawer a[href^="#"]')).forEach(function (link) {
+      var current = link.hash === '#' + active.id;
+      link.classList.toggle('active', current);
+      if (current) link.setAttribute('aria-current', 'location');
+      else link.removeAttribute('aria-current');
     });
   }
   addEventListener('scroll', function () {
@@ -184,22 +195,16 @@
   }, { passive: true });
   addEventListener('resize', paintScroll, { passive: true });
 
-  if ('IntersectionObserver' in window && sections.length) {
-    var spy = new IntersectionObserver(function (entries) {
-      entries.forEach(function (e) { if (e.isIntersecting) activeId = '#' + e.target.id; });
-      paintScroll();
-    }, { rootMargin: '-45% 0px -50% 0px', threshold: 0 });
-    sections.forEach(function (s) { spy.observe(s); });
-  }
   paintScroll();
-
   if (toTop) {
     toTop.addEventListener('click', function () {
+      $('.brand').focus({ preventScroll: true });
       scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
     });
   }
 
   /* ══ 5. Reveal on scroll ═════════════════════════════════════════════════ */
+  root.classList.add('js');
   var revealables = $$('.rv');
   function revealAll() { revealables.forEach(function (el) { el.classList.add('in'); }); }
 
@@ -216,84 +221,110 @@
     revealables.forEach(function (el) { io.observe(el); });
   }
 
-  /* ══ 6. Statistic counters ═══════════════════════════════════════════════ */
-  $$('[data-count]').forEach(function (el) {
-    var target = parseFloat(el.getAttribute('data-count'));
-    if (isNaN(target)) return;
-
-    if (reduced || !('IntersectionObserver' in window)) { el.textContent = target; return; }
-
-    var run = function () {
-      var t0 = null, dur = 1100;
-      var step = function (t) {
-        if (t0 === null) t0 = t;
-        var p = Math.min((t - t0) / dur, 1);
-        var eased = 1 - Math.pow(1 - p, 3);
-        el.textContent = Math.round(target * eased);
-        if (p < 1) requestAnimationFrame(step);
-      };
-      requestAnimationFrame(step);
-    };
-    var co = new IntersectionObserver(function (entries) {
-      if (entries[0].isIntersecting) { run(); co.disconnect(); }
-    }, { threshold: 0.6 });
-    co.observe(el);
-  });
-
-  /* ══ 7. Project filters ══════════════════════════════════════════════════ */
-  var chips = $$('.chip'), cards = $$('.project'), count = $('#projCount');
-
-  function filter(cat) {
-    var shown = 0;
-    cards.forEach(function (c) {
-      var match = cat === 'all' || (' ' + c.getAttribute('data-cats') + ' ').indexOf(' ' + cat + ' ') > -1;
-      c.hidden = !match;
-      if (match) shown++;
-    });
-    chips.forEach(function (ch) {
-      ch.setAttribute('aria-pressed', String(ch.getAttribute('data-filter') === cat));
-    });
-    if (count) {
-      count.textContent = shown;
-      /* Newly shown cards must not stay stuck at opacity 0. */
-      cards.forEach(function (c) { if (!c.hidden) c.classList.add('in'); });
-    }
+  /* Search both translations so switching languages preserves the results. */
+  var search = $('#projectSearch'), reset = $('.reset');
+  var chips = $$('.chip'), cards = $$('.project');
+  var category = 'all', projectIndex = [];
+  function normalise(value) {
+    return value.toLowerCase().replace(/[\u064b-\u065f\u0670\u0640]/g, '')
+      .replace(/[أإآ]/g, 'ا').replace(/\s+/g, ' ').trim();
   }
-  chips.forEach(function (ch) {
-    ch.addEventListener('click', function () { filter(ch.getAttribute('data-filter')); });
-  });
+  function filterProjects() {
+    var terms = normalise(search.value).split(' ');
+    var shown = 0;
+    cards.forEach(function (card, i) {
+      var inCategory = category === 'all' || card.dataset.cats.split(' ').includes(category);
+      card.hidden = !inCategory || !terms.every(function (term) { return projectIndex[i].includes(term); });
+      if (!card.hidden) shown++;
+    });
+    chips.forEach(function (chip) {
+      chip.setAttribute('aria-pressed', String(chip.dataset.filter === category));
+    });
+    reset.hidden = category === 'all' && !search.value;
+    var arabic = root.lang === 'ar';
+    $('#projCount').textContent = shown
+      ? (arabic ? 'المشاريع المعروضة ' : 'Projects shown ') + shown + (arabic ? ' من ' : ' of ') + cards.length
+      : (arabic ? 'لا توجد نتائج. جرّب كلمة أخرى أو امسح عوامل التصفية.' :
+        'No matching projects. Try another keyword or clear the filters.');
+  }
+  function restoreProjects() {
+    var params = new URLSearchParams(location.search);
+    var requested = params.get('category');
+    category = chips.some(function (chip) { return chip.dataset.filter === requested; }) ? requested : 'all';
+    search.value = (params.get('q') || '').slice(0, search.maxLength);
+    filterProjects();
+  }
+  function updateProjects() {
+    filterProjects();
+    var url = new URL(location.href);
+    if (category === 'all') url.searchParams.delete('category');
+    else url.searchParams.set('category', category);
+    if (search.value.trim()) url.searchParams.set('q', search.value.trim());
+    else url.searchParams.delete('q');
+    url.hash = 'projects';
+    if (location.protocol !== 'file:') history.replaceState(history.state, '', url);
+  }
+  if (search) {
+    projectIndex = cards.map(function (card) {
+      return normalise(card.textContent + ' ' + $$('[data-en]', card).map(function (el) {
+        return el.dataset.en + ' ' + el.dataset.ar;
+      }).join(' ').replace(/<[^>]*>/g, ' '));
+    });
+    search.addEventListener('input', updateProjects);
+    chips.forEach(function (chip) {
+      chip.addEventListener('click', function () {
+        category = chip.dataset.filter;
+        updateProjects();
+      });
+    });
+    reset.addEventListener('click', function () {
+      category = 'all';
+      search.value = '';
+      updateProjects();
+      search.focus();
+    });
+    addEventListener('popstate', restoreProjects);
+    restoreProjects();
+    $('.filters').hidden = $('.project-tools').hidden = false;
+  }
 
-  /* ══ 8. Contact form → the visitor's own mail client ══════════════════════
-     There is no backend behind this site, so the form composes a message in
-     whatever mail client the visitor already uses rather than pretending to
-     send one. To post to a real endpoint instead, set MAIL_ENDPOINT below and
-     the form will POST JSON to it — note the CSP in index.html and _headers
-     restricts connect-src, so that origin has to be allowed there too. */
-  var MAIL_ENDPOINT = '';
-  var TO = 'mabdulla.alt@gmail.com';
-  var form = $('#contactForm');
-
+  /* Let visitors take a draft to webmail without requiring a mailto handler. */
+  var form = $('#contactForm'), feedback = $('#copyStatus');
+  function clearFeedback() {
+    feedback.textContent = '';
+    [form.elements.name, form.elements.message].forEach(function (field) {
+      field.setCustomValidity('');
+    });
+  }
+  function draft() {
+    var fields = form.elements;
+    [fields.name, fields.message].forEach(function (field) {
+      if (!field.value.trim()) field.setCustomValidity(root.lang === 'ar' ?
+        'يرجى تعبئة هذا الحقل.' : 'Please fill in this field.');
+    });
+    if (!form.reportValidity()) return;
+    return fields.message.value.trim() + '\n\n— ' + fields.name.value.trim() + '\n' + fields.email.value.trim();
+  }
   if (form) {
+    form.hidden = false;
+    form.addEventListener('input', clearFeedback);
     form.addEventListener('submit', function (e) {
       e.preventDefault();
-      var name = form.elements.name.value.trim();
-      var email = form.elements.email.value.trim();
-      var message = form.elements.message.value.trim();
-      if (!name || !email || !message) return;
-
-      if (MAIL_ENDPOINT) {
-        fetch(MAIL_ENDPOINT, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: name, email: email, message: message })
-        });
-        return;
+      var body = draft();
+      if (!body) return;
+      var subject = (root.lang === 'ar' ? 'استفسار من ' : 'Portfolio enquiry — ') + form.elements.name.value.trim();
+      location.href = $('.clink[href^="mailto:"]').href +
+        '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
+    });
+    $('.copy-message').addEventListener('click', async function () {
+      var body = draft();
+      if (!body) return;
+      try {
+        await navigator.clipboard.writeText(body);
+        feedback.textContent = root.lang === 'ar' ? 'تم نسخ الرسالة.' : 'Message copied.';
+      } catch (error) {
+        feedback.textContent = (root.lang === 'ar' ? 'انسخ النص يدوياً' : 'Select and copy the draft below') + '\n' + body;
       }
-      var subject = 'Portfolio enquiry — ' + name;
-      var body = message + '\n\n— ' + name + '\n' + email;
-      location.href = 'mailto:' + TO +
-        '?subject=' + encodeURIComponent(subject) +
-        '&body=' + encodeURIComponent(body);
     });
   }
 
@@ -301,18 +332,11 @@
   $$('.theme-btn').forEach(function (b) { b.addEventListener('click', toggleTheme); });
   $$('.lang-btn').forEach(function (b) { b.addEventListener('click', toggleLang); });
 
-  /* Nothing may be mid-animation when the print sheet is captured — a counter
-     caught mid-tween would print a number that is simply wrong. */
-  function snapCounters() {
-    $$('[data-count]').forEach(function (el) {
-      var target = el.getAttribute('data-count');
-      if (el.textContent !== target) el.textContent = target;
-    });
-  }
+
   /* Collapsed sections (earlier roles) must make it onto paper too. */
   var closedForPrint = [];
   addEventListener('beforeprint', function () {
-    revealAll(); snapCounters();
+    revealAll();
     closedForPrint = $$('details:not([open])');
     closedForPrint.forEach(function (d) { d.open = true; });
   });
