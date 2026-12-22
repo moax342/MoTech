@@ -5,31 +5,15 @@
 
    Run from the repository root after editing index.html:
      node tools/build-assets.js
-   Needs Node 18+ and Playwright with Chromium (npm i -g playwright &&
+   Needs Node 18+ and Playwright with Chromium (npm install --no-save playwright &&
    npx playwright install chromium). Nothing here ships to the site. */
 'use strict';
-const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
 
 const ROOT = path.resolve(__dirname, '..');
-const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript',
-  '.woff2': 'font/woff2', '.webp': 'image/webp', '.ico': 'image/x-icon', '.png': 'image/png' };
-
-function serve() {
-  const server = http.createServer((req, res) => {
-    const rel = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-    const file = path.join(ROOT, rel === '/' ? 'index.html' : rel);
-    if (!file.startsWith(ROOT + path.sep)) { res.writeHead(403); return res.end(); }
-    fs.readFile(file, (err, buf) => {
-      if (err) { res.writeHead(404); return res.end(); }
-      res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream' });
-      res.end(buf);
-    });
-  });
-  return new Promise(r => server.listen(0, '127.0.0.1', () => r(server)));
-}
+const serve = require('./serve');
 
 /* Pulls the CV content out of the live English page. */
 function extract() {
@@ -45,9 +29,14 @@ function extract() {
     photo: new URL('assets/images/portrait.webp', location.href).href,
     name: t(document.querySelector('.hero h1')),
     role: t(document.querySelector('.hero-role')),
-    contact: ['Baghdad, Iraq', 'mabdulla.alt@gmail.com',
-      'linkedin.com/in/mohammed-abdallah28', 'github.com/moax342', 'English · Arabic'],
-    summary: $$('.about-copy > p').map(t),
+    contact: [
+      { text: 'Baghdad, Iraq' },
+      ...$$('a.clink').map(a => ({
+        href: a.href, text: a.href.replace(/^(mailto:|https:\/\/(www\.)?)/, '')
+      })),
+      { text: 'English · Arabic' }
+    ],
+    summary: [t(document.querySelector('.hero .lede')), $$('.stat').map(t).join(' · ')],
     jobs: $$('#experience .tl-card').map(c => ({
       title: t(c.querySelector('h3')),
       when: t(c.querySelector('.tl-period')),
@@ -96,7 +85,7 @@ div{width:${size}px;height:${size}px;display:grid;place-items:center;background:
 (async () => {
   const server = await serve();
   const base = `http://127.0.0.1:${server.address().port}/`;
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await browser.newPage();
     await page.addInitScript(() => { try { localStorage.setItem('lang', 'en'); } catch (e) {} });
