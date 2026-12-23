@@ -26,7 +26,7 @@ function extract() {
   };
   const $$ = (s, c) => [...(c || document).querySelectorAll(s)];
   return {
-    photo: new URL('assets/images/portrait.webp', location.href).href,
+    photo: document.querySelector('.portrait').src,
     name: t(document.querySelector('.hero h1')),
     role: t(document.querySelector('.hero-role')),
     contact: [
